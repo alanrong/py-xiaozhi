@@ -606,14 +606,45 @@ class ActivationService:
             },
         }
 
+    def _fix_local_ws_url(self, ws_url: str) -> str:
+        """
+        如果WebSocket URL的主机地址恰好是本机IP，替换为 127.0.0.1.
+        - Windows 无法从本机连回自己的外网 IP
+        - localhost 会解析到 ::1 (IPv6)，而 WSL 只监听 IPv4，导致超时
+        - 用 127.0.0.1 强制走 IPv4
+        """
+        try:
+            from urllib.parse import urlparse, urlunparse
+
+            parsed = urlparse(ws_url)
+            if parsed.hostname and self._local_ip:
+                local_ip = self._local_ip.strip()
+                if parsed.hostname == local_ip:
+                    replaced = parsed._replace(netloc=f"127.0.0.1:{parsed.port or 8000}")
+                    return urlunparse(replaced)
+        except Exception:
+            pass
+        return ws_url
+
+    def _fix_local_host(self, host: str) -> str:
+        """
+        如果主机地址恰好是本机IP，替换为 127.0.0.1 (强制IPv4).
+        """
+        if host and self._local_ip and host.strip() == self._local_ip.strip():
+            return "127.0.0.1"
+        return host
+
     def _process_ota_response(self, data: Dict):
         """
         处理OTA响应.
         """
         # 更新MQTT配置
         if "mqtt" in data and data["mqtt"]:
+            mqtt = data["mqtt"]
+            if isinstance(mqtt, dict) and "endpoint" in mqtt:
+                mqtt["endpoint"] = self._fix_local_host(mqtt["endpoint"])
             self.config_manager.update_config(
-                "SYSTEM_OPTIONS.NETWORK.MQTT_INFO", data["mqtt"]
+                "SYSTEM_OPTIONS.NETWORK.MQTT_INFO", mqtt
             )
             self.logger.info("MQTT配置已更新")
 
@@ -621,10 +652,11 @@ class ActivationService:
         if "websocket" in data:
             ws = data["websocket"]
             if ws.get("url"):
+                ws_url = self._fix_local_ws_url(ws["url"])
                 self.config_manager.update_config(
-                    "SYSTEM_OPTIONS.NETWORK.WEBSOCKET_URL", ws["url"]
+                    "SYSTEM_OPTIONS.NETWORK.WEBSOCKET_URL", ws_url
                 )
-                self.logger.info(f"WebSocket URL: {ws['url']}")
+                self.logger.info(f"WebSocket URL: {ws_url} (原始: {ws['url']})")
             token = ws.get("token", "test-token") or "test-token"
             self.config_manager.update_config(
                 "SYSTEM_OPTIONS.NETWORK.WEBSOCKET_ACCESS_TOKEN", token

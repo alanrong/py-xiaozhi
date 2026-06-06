@@ -363,6 +363,8 @@ class ServiceContainer:
         try:
             msg_type = json_data.get("type") if isinstance(json_data, dict) else None
             logger.info(f"收到JSON消息: type={msg_type}")
+            if msg_type in ("stt", "tts"):
+                logger.info(f"[DEBUG] {msg_type} 完整消息: {json_data}")
 
             if msg_type == "tts":
                 state = json_data.get("state")
