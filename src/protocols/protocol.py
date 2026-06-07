@@ -224,6 +224,22 @@ class Protocol:
 
         await self.send_text(json.dumps(message))
 
+    # ============ 回调调用辅助 ============
+
+    @staticmethod
+    async def _safe_call(callback, *args):
+        """安全调用回调函数，自动适配同步/异步.
+
+        如果回调是协程函数则 await，如果是同步函数则直接调用.
+        处理 callback 为 None 的情况.
+        """
+        if callback is None:
+            return
+        if asyncio.iscoroutinefunction(callback):
+            await callback(*args)
+        else:
+            callback(*args)
+
     # ============ 连接状态检查（模板方法，子类实现） ============
 
     def _is_connected(self) -> bool:
@@ -325,9 +341,9 @@ class Protocol:
         await self._cancel_monitor_task()
 
         # 通知连接状态变化
-        if self._on_connection_state_changed and was_connected:
+        if was_connected:
             try:
-                self._on_connection_state_changed(False, reason)
+                await self._safe_call(self._on_connection_state_changed, False, reason)
             except Exception as e:
                 logger.error(f"调用连接状态变化回调失败: {e}")
 
@@ -335,11 +351,10 @@ class Protocol:
         await self._do_cleanup()
 
         # 通知音频通道关闭
-        if self._on_audio_channel_closed:
-            try:
-                await self._on_audio_channel_closed()
-            except Exception as e:
-                logger.error(f"调用音频通道关闭回调失败: {e}")
+        try:
+            await self._safe_call(self._on_audio_channel_closed)
+        except Exception as e:
+            logger.error(f"调用音频通道关闭回调失败: {e}")
 
         # 根据配置决定是否尝试自动重连
         if (
@@ -349,14 +364,17 @@ class Protocol:
         ):
             await self._attempt_reconnect(reason)
         else:
-            if self._on_network_error:
-                if (
-                    self._auto_reconnect_enabled
-                    and self._reconnect_attempts >= self._max_reconnect_attempts
-                ):
-                    await self._on_network_error(f"连接丢失且重连失败: {reason}")
-                else:
-                    await self._on_network_error(f"连接丢失: {reason}")
+            if (
+                self._auto_reconnect_enabled
+                and self._reconnect_attempts >= self._max_reconnect_attempts
+            ):
+                await self._safe_call(
+                    self._on_network_error, f"连接丢失且重连失败: {reason}"
+                )
+            else:
+                await self._safe_call(
+                    self._on_network_error, f"连接丢失: {reason}"
+                )
 
     async def _attempt_reconnect(self, original_reason: str):
         """尝试自动重连（公共逻辑）.
@@ -366,13 +384,14 @@ class Protocol:
         self._reconnect_attempts += 1
 
         # 通知开始重连
-        if self._on_reconnecting:
-            try:
-                self._on_reconnecting(
-                    self._reconnect_attempts, self._max_reconnect_attempts
-                )
-            except Exception as e:
-                logger.error(f"调用重连回调失败: {e}")
+        try:
+            await self._safe_call(
+                self._on_reconnecting,
+                self._reconnect_attempts,
+                self._max_reconnect_attempts,
+            )
+        except Exception as e:
+            logger.error(f"调用重连回调失败: {e}")
 
         logger.info(
             f"尝试自动重连 ({self._reconnect_attempts}/{self._max_reconnect_attempts})"
@@ -385,26 +404,36 @@ class Protocol:
             success = await self.connect()
             if success:
                 logger.info("自动重连成功")
-                if self._on_connection_state_changed:
-                    self._on_connection_state_changed(True, "重连成功")
+                await self._safe_call(
+                    self._on_connection_state_changed, True, "重连成功"
+                )
             else:
                 logger.warning(
                     f"自动重连失败 ({self._reconnect_attempts}/{self._max_reconnect_attempts})"
                 )
                 if self._reconnect_attempts >= self._max_reconnect_attempts:
-                    if self._on_network_error:
-                        await self._on_network_error(
-                            f"重连失败，已达到最大重连次数: {original_reason}"
-                        )
+                    await self._safe_call(
+                        self._on_network_error,
+                        f"重连失败，已达到最大重连次数: {original_reason}",
+                    )
         except Exception as e:
             logger.error(f"重连过程中出错: {e}")
             if self._reconnect_attempts >= self._max_reconnect_attempts:
-                if self._on_network_error:
-                    await self._on_network_error(f"重连异常: {str(e)}")
+                await self._safe_call(
+                    self._on_network_error, f"重连异常: {str(e)}"
+                )
 
     async def _cancel_monitor_task(self):
-        """取消并等待连接监控任务完成."""
+        """取消并等待连接监控任务完成.
+
+        防止任务自取消：如果当前正在运行的任务就是连接监控任务，
+        则跳过 cancel/await（任务正在自行退出，无需取消自己）.
+        """
         if self._connection_monitor_task and not self._connection_monitor_task.done():
+            current_task = asyncio.current_task()
+            if self._connection_monitor_task is current_task:
+                logger.debug("连接监控任务正在自行退出，跳过自取消")
+                return
             self._connection_monitor_task.cancel()
             try:
                 await self._connection_monitor_task

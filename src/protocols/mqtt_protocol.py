@@ -120,8 +120,7 @@ class MqttProtocol(Protocol):
             or not self.publish_topic
         ):
             logger.error("MQTT配置不完整")
-            if self._on_network_error:
-                await self._on_network_error("MQTT配置不完整")
+            await self._safe_call(self._on_network_error, "MQTT配置不完整")
             return False
 
         # subscribe_topic 可以为 "null" 字符串，需要特殊处理
@@ -147,8 +146,7 @@ class MqttProtocol(Protocol):
             )
         except ValueError as e:
             logger.error(f"解析endpoint失败: {e}")
-            if self._on_network_error:
-                await self._on_network_error(f"解析endpoint失败: {e}")
+            await self._safe_call(self._on_network_error, f"解析endpoint失败: {e}")
             return False
 
         # 创建新的MQTT客户端
@@ -169,8 +167,7 @@ class MqttProtocol(Protocol):
                 logger.info("已配置TLS加密连接")
             except Exception as e:
                 logger.error(f"TLS配置失败，无法安全连接到MQTT服务器: {e}")
-                if self._on_network_error:
-                    await self._on_network_error(f"TLS配置失败: {str(e)}")
+                await self._safe_call(self._on_network_error, f"TLS配置失败: {str(e)}")
                 return False
         else:
             logger.info("使用非TLS连接")
@@ -324,8 +321,7 @@ class MqttProtocol(Protocol):
                 await asyncio.wait_for(self.server_hello_event.wait(), timeout=10.0)
             except asyncio.TimeoutError:
                 logger.error("等待服务器hello消息超时")
-                if self._on_network_error:
-                    await self._on_network_error("等待响应超时")
+                await self._safe_call(self._on_network_error, "等待响应超时")
                 return False
 
             # 创建UDP套接字
@@ -357,14 +353,12 @@ class MqttProtocol(Protocol):
                 return True
             except Exception as e:
                 logger.error(f"创建UDP套接字失败: {e}")
-                if self._on_network_error:
-                    await self._on_network_error(f"创建UDP连接失败: {e}")
+                await self._safe_call(self._on_network_error, f"创建UDP连接失败: {e}")
                 return False
 
         except Exception as e:
             logger.error(f"连接MQTT服务器失败: {e}")
-            if self._on_network_error:
-                await self._on_network_error(f"连接MQTT服务器失败: {e}")
+            await self._safe_call(self._on_network_error, f"连接MQTT服务器失败: {e}")
             return False
 
     def _handle_mqtt_message(self, payload):
@@ -521,8 +515,7 @@ class MqttProtocol(Protocol):
             return True
         except Exception as e:
             logger.error(f"发送MQTT消息失败: {e}")
-            if self._on_network_error:
-                await self._on_network_error(f"发送MQTT消息失败: {e}")
+            await self._safe_call(self._on_network_error, f"发送MQTT消息失败: {e}")
             return False
 
     async def send_audio(self, audio_data):
@@ -565,7 +558,9 @@ class MqttProtocol(Protocol):
         except Exception as e:
             logger.error(f"发送音频数据失败: {e}")
             if self._on_network_error:
-                asyncio.create_task(self._on_network_error(f"发送音频数据失败: {e}"))
+                asyncio.create_task(
+                    self._safe_call(self._on_network_error, f"发送音频数据失败: {e}")
+                )
             return False
 
     async def open_audio_channel(self):
